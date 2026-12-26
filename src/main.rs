@@ -22,8 +22,9 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
     DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, InvalidateRect,
     RoundRect, SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FW_BOLD, FW_NORMAL, HGDIOBJ, NULL_PEN,
-    PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FONT_CHARSET, FONT_CLIP_PRECISION,
+    FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_BOLD, FW_NORMAL, HGDIOBJ, NULL_PEN, PAINTSTRUCT,
+    SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -606,7 +607,7 @@ fn layout_controls() {
     unsafe {
         let _ = SetWindowPos(
             st.entry,
-            HWND::default(),
+            None,
             lay.entry.left,
             lay.entry.top,
             lay.entry.right - lay.entry.left,
@@ -619,7 +620,7 @@ fn layout_controls() {
             let edit_w = panel.right - edit_x - s(16);
             let _ = SetWindowPos(
                 st.edit_text,
-                HWND::default(),
+                None,
                 edit_x,
                 panel.top + s(12),
                 edit_w,
@@ -628,7 +629,7 @@ fn layout_controls() {
             );
             let _ = SetWindowPos(
                 st.edit_date,
-                HWND::default(),
+                None,
                 edit_x,
                 panel.top + s(56),
                 edit_w,
@@ -646,7 +647,7 @@ fn layout_controls() {
 
 fn invalidate() {
     unsafe {
-        let _ = InvalidateRect(state().hwnd, None, false);
+        let _ = InvalidateRect(Some(state().hwnd), None, false);
     }
 }
 
@@ -725,10 +726,10 @@ unsafe fn draw_text(
         0,
         0,
         0,
-        1, // DEFAULT_CHARSET
-        0,
-        0,
-        5, // CLEARTYPE_QUALITY
+        FONT_CHARSET(1), // DEFAULT_CHARSET
+        FONT_OUTPUT_PRECISION(0),
+        FONT_CLIP_PRECISION(0),
+        FONT_QUALITY(5), // CLEARTYPE_QUALITY
         0,
         w!("Segoe UI"),
     );
@@ -779,7 +780,7 @@ fn paint() {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(st.hwnd, &mut ps);
-        let mem_dc = CreateCompatibleDC(hdc);
+        let mem_dc = CreateCompatibleDC(Some(hdc));
         let bitmap = CreateCompatibleBitmap(hdc, lay.width, lay.height);
         let old_bitmap = SelectObject(mem_dc, HGDIOBJ(bitmap.0));
         fill_rect_color(mem_dc, rect(0, 0, lay.width, lay.height), colors.bg);
@@ -1394,7 +1395,17 @@ fn paint() {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
 
-        let _ = BitBlt(hdc, 0, 0, lay.width, lay.height, mem_dc, 0, 0, SRCCOPY);
+        let _ = BitBlt(
+            hdc,
+            0,
+            0,
+            lay.width,
+            lay.height,
+            Some(mem_dc),
+            0,
+            0,
+            SRCCOPY,
+        );
         SelectObject(mem_dc, old_bitmap);
         let _ = DeleteObject(HGDIOBJ(bitmap.0));
         let _ = DeleteDC(mem_dc);
@@ -1420,7 +1431,7 @@ fn show_window() {
     unsafe {
         let _ = SetWindowPos(
             st.hwnd,
-            HWND_TOPMOST,
+            Some(HWND_TOPMOST),
             st.anim_x,
             s(8),
             width,
@@ -1429,8 +1440,8 @@ fn show_window() {
         );
         let _ = ShowWindow(st.hwnd, SW_SHOW);
         let _ = SetForegroundWindow(st.hwnd);
-        let _ = SetFocus(st.entry);
-        let _ = SetTimer(st.hwnd, 2, 15, None);
+        let _ = SetFocus(Some(st.entry));
+        let _ = SetTimer(Some(st.hwnd), 2, 15, None);
     }
     layout_controls();
     invalidate();
@@ -1495,8 +1506,8 @@ fn set_placeholder() {
         SendMessageW(
             st.entry,
             0x1501, // EM_SETCUEBANNER
-            WPARAM(1),
-            LPARAM(placeholder.as_ptr() as isize),
+            Some(WPARAM(1)),
+            Some(LPARAM(placeholder.as_ptr() as isize)),
         );
     }
 }
@@ -1692,10 +1703,10 @@ fn check_for_updates() {
     std::thread::spawn(|| {
         let status = download_latest_release().unwrap_or(UPDATE_FAILED);
         UPDATE_STATUS.store(status, Ordering::SeqCst);
-        let hwnd = HWND(MAIN_HWND.load(Ordering::SeqCst));
-        if hwnd.0 != 0 {
+        let hwnd = HWND(MAIN_HWND.load(Ordering::SeqCst) as *mut _);
+        if !hwnd.0.is_null() {
             unsafe {
-                let _ = PostMessageW(hwnd, WM_UPDATE_DONE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(hwnd), WM_UPDATE_DONE, WPARAM(0), LPARAM(0));
             }
         }
     });
@@ -1826,11 +1837,11 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
             let vk = info.vkCode;
             let is_down = wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN;
             let is_up = !is_down;
-            let hwnd = HWND(MAIN_HWND.load(Ordering::SeqCst));
+            let hwnd = HWND(MAIN_HWND.load(Ordering::SeqCst) as *mut _);
             if CAPTURING.load(Ordering::SeqCst) && is_down && !is_modifier_vk(vk) {
                 let mods = current_mods();
                 let _ = PostMessageW(
-                    hwnd,
+                    Some(hwnd),
                     WM_CAPTURE_SHORTCUT,
                     WPARAM(vk as usize),
                     LPARAM(mods as isize),
@@ -1841,7 +1852,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
                 if is_down {
                     if current_mods() == SHORTCUT_MODS.load(Ordering::SeqCst) {
                         if !TRIGGER_DOWN.swap(true, Ordering::SeqCst) {
-                            let _ = PostMessageW(hwnd, WM_TOGGLE, WPARAM(0), LPARAM(0));
+                            let _ = PostMessageW(Some(hwnd), WM_TOGGLE, WPARAM(0), LPARAM(0));
                         }
                         return LRESULT(1); // Swallow the key so the stock Widgets panel stays closed.
                     }
@@ -1858,9 +1869,14 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     if code >= 0 && (wparam.0 as u32 == WM_LBUTTONDOWN || wparam.0 as u32 == WM_RBUTTONDOWN) {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
         if info.flags & LLKHF_INJECTED.0 == 0 {
-            let hwnd = HWND(MAIN_HWND.load(Ordering::SeqCst));
+            let hwnd = HWND(MAIN_HWND.load(Ordering::SeqCst) as *mut _);
             let packed = ((info.pt.x as i64) << 32) | (info.pt.y as i64 & 0xffff_ffff);
-            let _ = PostMessageW(hwnd, WM_OUTSIDE_CLICK, WPARAM(0), LPARAM(packed as isize));
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_OUTSIDE_CLICK,
+                WPARAM(0),
+                LPARAM(packed as isize),
+            );
         }
     }
     CallNextHookEx(None, code, wparam, lparam)
@@ -2060,7 +2076,7 @@ unsafe extern "system" fn wnd_proc(
                         || in_rect(point, &st.update_rect)))
                 || st.delete_rects.iter().any(|(area, _)| in_rect(point, area));
             if let Ok(cursor) = LoadCursorW(None, if clickable { IDC_HAND } else { IDC_ARROW }) {
-                SetCursor(cursor);
+                SetCursor(Some(cursor));
             }
             if st.dragging_scroll {
                 let lay = layout();
@@ -2107,11 +2123,11 @@ unsafe extern "system" fn wnd_proc(
                 st.anim_x += ((target - st.anim_x) / 3).max(1);
                 if st.anim_x >= target {
                     st.anim_x = target;
-                    let _ = KillTimer(hwnd, 2);
+                    let _ = KillTimer(Some(hwnd), 2);
                 }
                 let _ = SetWindowPos(
                     hwnd,
-                    HWND_TOPMOST,
+                    Some(HWND_TOPMOST),
                     st.anim_x,
                     s(8),
                     0,
@@ -2131,7 +2147,7 @@ unsafe extern "system" fn wnd_proc(
         WM_CTLCOLOREDIT => {
             let st = state();
             let colors = theme(st.light);
-            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as isize);
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
             SetTextColor(hdc, colors.fg);
             windows::Win32::Graphics::Gdi::SetBkColor(hdc, colors.panel);
             let brush = CreateSolidBrush(colors.panel);
@@ -2157,11 +2173,12 @@ fn create_edit(parent: HWND, instance: HINSTANCE) -> HWND {
             0,
             100,
             30,
-            parent,
+            Some(parent),
             None,
-            instance,
+            Some(instance),
             None,
         )
+        .unwrap_or_default()
     }
 }
 
@@ -2172,14 +2189,10 @@ fn main() {
 
         // Single instance: launching again toggles the running copy, then exits.
         let _mutex = CreateMutexW(None, false, w!("PeekTodoSingleInstance"));
-        let already_running = matches!(
-            GetLastError(),
-            Err(error) if error.code().0 == ERROR_ALREADY_EXISTS.to_hresult().0
-        );
+        let already_running = GetLastError() == ERROR_ALREADY_EXISTS;
         if already_running {
-            let existing = FindWindowW(CLASS_NAME, None);
-            if existing.0 != 0 {
-                let _ = PostMessageW(existing, WM_TOGGLE, WPARAM(0), LPARAM(0));
+            if let Ok(existing) = FindWindowW(CLASS_NAME, None) {
+                let _ = PostMessageW(Some(existing), WM_TOGGLE, WPARAM(0), LPARAM(0));
             }
             return;
         }
@@ -2209,9 +2222,10 @@ fn main() {
             800,
             None,
             None,
-            instance,
+            Some(instance),
             None,
-        );
+        )
+        .unwrap_or_default();
 
         // Windows 11-style rounded corners.
         let corner = DWMWCP_ROUND;
@@ -2230,8 +2244,8 @@ fn main() {
         SendMessageW(
             entry,
             0x1501, // EM_SETCUEBANNER
-            WPARAM(1),
-            LPARAM(placeholder.as_ptr() as isize),
+            Some(WPARAM(1)),
+            Some(LPARAM(placeholder.as_ptr() as isize)),
         );
         // Subclass the entries to catch Enter/Esc.
         let original = GetWindowLongPtrW(entry, GWLP_WNDPROC);
@@ -2280,13 +2294,13 @@ fn main() {
         MAIN_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
 
         let keyboard_hook_handle: HHOOK =
-            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), instance, 0)
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), Some(instance), 0)
                 .expect("could not install the keyboard hook");
         let mouse_hook_handle: HHOOK =
-            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), instance, 0)
+            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), Some(instance), 0)
                 .expect("could not install the mouse hook");
 
-        let _ = SetTimer(hwnd, 1, 1000, None);
+        let _ = SetTimer(Some(hwnd), 1, 1000, None);
         if state().settings.auto_update {
             check_for_updates();
         }
