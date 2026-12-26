@@ -9,7 +9,7 @@ follow [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Upgraded the `windows` crate from 0.52 to 0.101 and GitHub Actions
-  (`checkout`, `upload-artifact`) to v7. Dependabot now targets `main`
+  (`checkout`, `upload-artifact`) to v7. Dependabot now targets `dev`
   instead of the `prod` release branch.
 
 ## [1.1.0] - 2026-12-26

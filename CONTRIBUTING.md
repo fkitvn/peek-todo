@@ -49,8 +49,8 @@ cargo test
 
 ## Branch and release flow
 
-- `main` is the development branch; pull requests target `main`.
-- `prod` is the release branch. Maintainers merge `main` into `prod`;
+- `dev` is the development branch; pull requests target `dev`.
+- `prod` is the release branch. Maintainers merge `dev` into `prod`;
   every push to `prod` automatically builds, bumps the patch version,
   and publishes a GitHub Release. Contributors never need to touch
   `prod`, tags, or version numbers.

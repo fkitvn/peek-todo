@@ -83,7 +83,7 @@ cargo test
 
 ## How releases work
 
-- Pushes to `main` and pull requests build and test only.
+- Pushes to `dev` and pull requests build and test only.
 - A push to the `prod` branch builds, bumps the patch version
   automatically (`v1.1.0` → `v1.1.1` → …), and publishes a GitHub
   Release with `PeekTodo.exe` and its SHA256. To jump a minor or major
