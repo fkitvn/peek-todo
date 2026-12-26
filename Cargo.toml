@@ -1,8 +1,12 @@
 [package]
 name = "peek-todo"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-description = "Bang todo kieu Widgets cua Windows 11, mo bang phim tat tuy chinh, kem dem nguoc den Tet"
+description = "A tiny Windows 11 Widgets-style todo panel in Rust: Alt+W to toggle, Tet countdown, English/Vietnamese UI, auto-update from GitHub Releases"
+repository = "https://github.com/fkitvn/peek-todo"
+readme = "README.md"
+keywords = ["windows", "todo", "widget", "productivity", "win32"]
+categories = ["gui"]
 license = "MIT"
 
 [[bin]]

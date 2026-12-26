@@ -1,33 +1,34 @@
-// PeekTodo - bang todo kieu Widgets cua Windows 11.
-// Mo/dong bang phim tat tuy chinh (mac dinh Win+W), dem nguoc den Tet,
-// chi co them moi va xoa. Viet bang Rust + Win32 thuan, exe nhe, khong
-// can cai them gi.
+// PeekTodo - a Windows 11 Widgets-style todo panel.
+// Toggle it with a customizable shortcut (Alt+W by default), count down
+// to Lunar New Year (Tet) or any date, add and delete tasks. Written in
+// Rust with plain Win32: one small exe, nothing else to install.
 #![windows_subsystem = "windows"]
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::Mutex;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT,
+    GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT,
     WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject,
-    InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FW_BOLD, FW_NORMAL,
-    HGDIOBJ, NULL_PEN, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
+    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, InvalidateRect,
+    RoundRect, SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FW_BOLD, FW_NORMAL, HGDIOBJ, NULL_PEN,
+    PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -38,25 +39,25 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, KillTimer,
-    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
-    ShowWindow, TranslateMessage, UnhookWindowsHookEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-    GWLP_WNDPROC, HHOOK, HWND_TOPMOST, IDC_ARROW, IDC_HAND, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-    MSG, MSLLHOOKSTRUCT, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SW_HIDE, SW_SHOW,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
-    WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, KillTimer, LoadCursorW,
+    PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    UnhookWindowsHookEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_WNDPROC, HHOOK, HWND_TOPMOST,
+    IDC_ARROW, IDC_HAND, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, SM_CYSCREEN,
+    SWP_NOACTIVATE, SWP_NOSIZE, SW_HIDE, SW_SHOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
-// ---------------------------------------------------------------- hang so
+// ---------------------------------------------------------------- constants
 
 const CLASS_NAME: PCWSTR = w!("PeekTodoWindow");
 const WIDTH: i32 = 720;
 const WM_TOGGLE: u32 = WM_APP + 1;
 const WM_OUTSIDE_CLICK: u32 = WM_APP + 2;
 const WM_CAPTURE_SHORTCUT: u32 = WM_APP + 3;
+const WM_UPDATE_DONE: u32 = WM_APP + 4;
 
 const MOD_CTRL: u32 = 1;
 const MOD_ALT: u32 = 2;
@@ -64,7 +65,7 @@ const MOD_SHIFT: u32 = 4;
 const MOD_WIN: u32 = 8;
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
-static SHORTCUT_MODS: AtomicU32 = AtomicU32::new(MOD_WIN);
+static SHORTCUT_MODS: AtomicU32 = AtomicU32::new(MOD_ALT);
 static SHORTCUT_VK: AtomicU32 = AtomicU32::new(0x57); // W
 static TRIGGER_DOWN: AtomicBool = AtomicBool::new(false);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
@@ -81,9 +82,101 @@ const TET_DATES: [(i32, u32, u32); 9] = [
     (2034, 2, 19),
     (2035, 2, 8),
 ];
-const DEFAULT_COUNTDOWN_TEXT: &str = "đến Tết Nguyên đán";
+const DEFAULT_COUNTDOWN_TEXT_EN: &str = "until Lunar New Year (Tet)";
+const DEFAULT_COUNTDOWN_TEXT_VI: &str = "đến Tết Nguyên đán";
 
-// ---------------------------------------------------------------- cai dat
+// ---------------------------------------------------------------- settings
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Language {
+    En,
+    Vi,
+}
+
+impl Language {
+    fn code(self) -> &'static str {
+        match self {
+            Language::En => "en",
+            Language::Vi => "vi",
+        }
+    }
+}
+
+/// Every user-facing string, in one place so adding a language is easy.
+struct Strings {
+    placeholder: &'static str,
+    days: &'static str,
+    display_text: &'static str,
+    target_date: &'static str,
+    shortcut: &'static str,
+    press_new_shortcut: &'static str,
+    language: &'static str,
+    auto_update: &'static str,
+    on: &'static str,
+    off: &'static str,
+    check_updates: &'static str,
+    checking: &'static str,
+    up_to_date: &'static str,
+    update_failed: &'static str,
+    save: &'static str,
+    reset_tet: &'static str,
+    todo_title: &'static str,
+    empty: &'static str,
+    quit: &'static str,
+    hide: &'static str,
+    date_error: &'static str,
+}
+
+fn strings(language: Language) -> Strings {
+    match language {
+        Language::En => Strings {
+            placeholder: "Add a task…",
+            days: "days",
+            display_text: "Display text:",
+            target_date: "Target date (YYYY-MM-DD):",
+            shortcut: "Toggle shortcut:",
+            press_new_shortcut: "Press a new shortcut…",
+            language: "Language:",
+            auto_update: "Auto-update:",
+            on: "On",
+            off: "Off",
+            check_updates: "Check for updates",
+            checking: "Checking…",
+            up_to_date: "You are up to date",
+            update_failed: "Update check failed",
+            save: "Save",
+            reset_tet: "Reset to Tet",
+            todo_title: "To do",
+            empty: "Nothing here yet. Type above and press Enter.",
+            quit: "Quit",
+            hide: "Hide",
+            date_error: "Date must be YYYY-MM-DD",
+        },
+        Language::Vi => Strings {
+            placeholder: "Thêm việc cần làm…",
+            days: "ngày",
+            display_text: "Chữ hiển thị:",
+            target_date: "Ngày đích (YYYY-MM-DD):",
+            shortcut: "Phím tắt mở/đóng:",
+            press_new_shortcut: "Bấm tổ hợp phím mới…",
+            language: "Ngôn ngữ:",
+            auto_update: "Tự động cập nhật:",
+            on: "Bật",
+            off: "Tắt",
+            check_updates: "Kiểm tra cập nhật",
+            checking: "Đang kiểm tra…",
+            up_to_date: "Đã là bản mới nhất",
+            update_failed: "Kiểm tra cập nhật thất bại",
+            save: "Lưu",
+            reset_tet: "Mặc định Tết",
+            todo_title: "Việc cần làm",
+            empty: "Chưa có việc nào. Gõ ở trên rồi Enter.",
+            quit: "Thoát",
+            hide: "Ẩn",
+            date_error: "Ngày chưa đúng dạng YYYY-MM-DD",
+        },
+    }
+}
 
 #[derive(Clone)]
 struct Settings {
@@ -91,15 +184,36 @@ struct Settings {
     countdown_date: Option<(i32, u32, u32)>,
     shortcut_mods: u32,
     shortcut_vk: u32,
+    language: Language,
+    auto_update: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            countdown_text: DEFAULT_COUNTDOWN_TEXT.to_string(),
+            countdown_text: DEFAULT_COUNTDOWN_TEXT_EN.to_string(),
             countdown_date: None,
-            shortcut_mods: MOD_WIN,
-            shortcut_vk: 0x57,
+            shortcut_mods: MOD_ALT,
+            shortcut_vk: 0x57, // W
+            language: Language::En,
+            auto_update: true,
+        }
+    }
+}
+
+impl Settings {
+    /// The built-in countdown label follows the UI language; a custom
+    /// label typed by the user is shown exactly as written.
+    fn display_countdown_text(&self) -> &str {
+        if self.countdown_text == DEFAULT_COUNTDOWN_TEXT_EN
+            || self.countdown_text == DEFAULT_COUNTDOWN_TEXT_VI
+        {
+            match self.language {
+                Language::En => DEFAULT_COUNTDOWN_TEXT_EN,
+                Language::Vi => DEFAULT_COUNTDOWN_TEXT_VI,
+            }
+        } else {
+            &self.countdown_text
         }
     }
 }
@@ -113,6 +227,7 @@ fn data_dir() -> PathBuf {
 
 fn load_settings() -> Settings {
     let mut settings = Settings::default();
+    let mut seen_version = false;
     if let Ok(content) = std::fs::read_to_string(data_dir().join("settings.txt")) {
         for line in content.lines() {
             if let Some((key, value)) = line.split_once('=') {
@@ -135,9 +250,28 @@ fn load_settings() -> Settings {
                             }
                         }
                     }
+                    "language" => {
+                        settings.language = if value.trim() == "vi" {
+                            Language::Vi
+                        } else {
+                            Language::En
+                        };
+                    }
+                    "auto_update" => {
+                        settings.auto_update = value.trim() != "0";
+                    }
+                    "settings_version" => {
+                        seen_version = true;
+                    }
                     _ => {}
                 }
             }
+        }
+        // Settings written by v1.0.0 predate the language option and the
+        // Alt+W default shortcut; migrate them once.
+        if !seen_version {
+            settings.shortcut_mods = MOD_ALT;
+            settings.shortcut_vk = 0x57;
         }
     }
     settings
@@ -151,8 +285,13 @@ fn save_settings(settings: &Settings) {
         .map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}"))
         .unwrap_or_default();
     let content = format!(
-        "countdown_text={}\ncountdown_date={}\nshortcut_mods={}\nshortcut_vk={}\n",
-        settings.countdown_text, date, settings.shortcut_mods, settings.shortcut_vk
+        "settings_version=2\ncountdown_text={}\ncountdown_date={}\nshortcut_mods={}\nshortcut_vk={}\nlanguage={}\nauto_update={}\n",
+        settings.countdown_text,
+        date,
+        settings.shortcut_mods,
+        settings.shortcut_vk,
+        settings.language.code(),
+        if settings.auto_update { 1 } else { 0 }
     );
     let _ = std::fs::write(dir.join("settings.txt"), content);
 }
@@ -165,7 +304,7 @@ fn load_todos() -> Vec<String> {
             .filter(|l| !l.is_empty())
             .collect();
     }
-    // Chuyen du lieu tu ban Python TodoWin cu neu co.
+    // Migrate data from the old Python TodoWin build, if present.
     if let Some(appdata) = std::env::var_os("APPDATA") {
         let old = PathBuf::from(appdata).join("TodoWin").join("todos.json");
         if let Ok(content) = std::fs::read_to_string(old) {
@@ -212,7 +351,7 @@ fn save_todos(todos: &[String]) {
     let _ = std::fs::write(dir.join("todos.txt"), todos.join("\n"));
 }
 
-// ---------------------------------------------------------------- ngay thang
+// ---------------------------------------------------------------- dates
 
 fn parse_date(text: &str) -> Option<(i32, u32, u32)> {
     let mut parts = text.split('-');
@@ -225,7 +364,7 @@ fn parse_date(text: &str) -> Option<(i32, u32, u32)> {
     Some((year, month, day))
 }
 
-/// So ngay tu moc 1970-01-01 (thuat toan civil date cua Howard Hinnant).
+/// Days since 1970-01-01 (Howard Hinnant civil-date algorithm).
 fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year } as i64;
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -258,13 +397,18 @@ fn countdown(settings: &Settings) -> Countdown {
     let now = unsafe { GetLocalTime() };
     let today = (now.wYear as i32, now.wMonth as u32, now.wDay as u32);
     let target = settings.countdown_date.unwrap_or_else(|| next_tet(today));
-    let day_diff = days_from_civil(target.0, target.1, target.2)
-        - days_from_civil(today.0, today.1, today.2);
+    let day_diff =
+        days_from_civil(target.0, target.1, target.2) - days_from_civil(today.0, today.1, today.2);
     if day_diff <= 0 {
-        return Countdown { days: 0, hours: 0, minutes: 0, arrived: true, target };
+        return Countdown {
+            days: 0,
+            hours: 0,
+            minutes: 0,
+            arrived: true,
+            target,
+        };
     }
-    let minutes_left = day_diff * 24 * 60
-        - (now.wHour as i64 * 60 + now.wMinute as i64);
+    let minutes_left = day_diff * 24 * 60 - (now.wHour as i64 * 60 + now.wMinute as i64);
     Countdown {
         days: day_diff,
         hours: (minutes_left % (24 * 60)) / 60,
@@ -340,7 +484,7 @@ fn system_light_theme() -> bool {
     }
 }
 
-// ---------------------------------------------------------------- trang thai
+// ---------------------------------------------------------------- state
 
 struct State {
     hwnd: HWND,
@@ -362,6 +506,10 @@ struct State {
     save_rect: RECT,
     default_rect: RECT,
     shortcut_rect: RECT,
+    lang_en_rect: RECT,
+    lang_vi_rect: RECT,
+    auto_update_rect: RECT,
+    update_rect: RECT,
     hide_rect: RECT,
     quit_rect: RECT,
     thumb_rect: RECT,
@@ -374,7 +522,11 @@ struct State {
 static mut STATE: Option<Box<State>> = None;
 
 fn state() -> &'static mut State {
-    unsafe { (*std::ptr::addr_of_mut!(STATE)).as_mut().expect("state chua khoi tao") }
+    unsafe {
+        (*std::ptr::addr_of_mut!(STATE))
+            .as_mut()
+            .expect("state not initialized")
+    }
 }
 
 fn s(value: i32) -> i32 {
@@ -382,7 +534,12 @@ fn s(value: i32) -> i32 {
 }
 
 fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
-    RECT { left, top, right, bottom }
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
 }
 
 fn in_rect(point: POINT, r: &RECT) -> bool {
@@ -390,10 +547,13 @@ fn in_rect(point: POINT, r: &RECT) -> bool {
 }
 
 fn wide(text: &str) -> Vec<u16> {
-    OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(text)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
-// ---------------------------------------------------------------- bo cuc
+// ---------------------------------------------------------------- layout
 
 struct Layout {
     width: i32,
@@ -418,7 +578,7 @@ fn layout() -> Layout {
     let countdown = rect(pad, s(118), width - pad, s(222));
     let mut y = countdown.bottom + s(8);
     let settings_panel = if st.settings_open {
-        let panel = rect(pad, y, width - pad, y + s(196));
+        let panel = rect(pad, y, width - pad, y + s(330));
         y = panel.bottom + s(8);
         panel
     } else {
@@ -428,7 +588,16 @@ fn layout() -> Layout {
     let header_y = entry.bottom + s(14);
     let footer = rect(0, height - s(54), width, height);
     let list = rect(pad, header_y + s(34), width - pad, footer.top - s(8));
-    Layout { width, height, countdown, settings_panel, entry, header_y, list, footer }
+    Layout {
+        width,
+        height,
+        countdown,
+        settings_panel,
+        entry,
+        header_y,
+        list,
+        footer,
+    }
 }
 
 fn layout_controls() {
@@ -449,10 +618,22 @@ fn layout_controls() {
             let edit_x = panel.left + s(190);
             let edit_w = panel.right - edit_x - s(16);
             let _ = SetWindowPos(
-                st.edit_text, HWND::default(), edit_x, panel.top + s(12), edit_w, s(34), SWP_NOACTIVATE,
+                st.edit_text,
+                HWND::default(),
+                edit_x,
+                panel.top + s(12),
+                edit_w,
+                s(34),
+                SWP_NOACTIVATE,
             );
             let _ = SetWindowPos(
-                st.edit_date, HWND::default(), edit_x, panel.top + s(56), edit_w, s(34), SWP_NOACTIVATE,
+                st.edit_date,
+                HWND::default(),
+                edit_x,
+                panel.top + s(56),
+                edit_w,
+                s(34),
+                SWP_NOACTIVATE,
             );
             let _ = ShowWindow(st.edit_text, SW_SHOW);
             let _ = ShowWindow(st.edit_date, SW_SHOW);
@@ -520,7 +701,7 @@ fn key_name(vk: u32) -> String {
     }
 }
 
-// ---------------------------------------------------------------- ve
+// ---------------------------------------------------------------- painting
 
 unsafe fn draw_text(
     hdc: windows::Win32::Graphics::Gdi::HDC,
@@ -536,7 +717,11 @@ unsafe fn draw_text(
         0,
         0,
         0,
-        if bold { FW_BOLD.0 as i32 } else { FW_NORMAL.0 as i32 },
+        if bold {
+            FW_BOLD.0 as i32
+        } else {
+            FW_NORMAL.0 as i32
+        },
         0,
         0,
         0,
@@ -551,7 +736,7 @@ unsafe fn draw_text(
     SetTextColor(hdc, color);
     SetBkMode(hdc, TRANSPARENT);
     let mut text_wide = wide(text);
-    // DrawTextW can slice khong co nul cuoi
+    // DrawTextW needs a slice without a trailing NUL.
     text_wide.pop();
     DrawTextW(hdc, &mut text_wide, &mut area, flags | DT_NOPREFIX);
     SelectObject(hdc, old_font);
@@ -581,11 +766,7 @@ unsafe fn fill_rounded(
     let _ = DeleteObject(HGDIOBJ(brush.0));
 }
 
-unsafe fn fill_rect_color(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    area: RECT,
-    color: COLORREF,
-) {
+unsafe fn fill_rect_color(hdc: windows::Win32::Graphics::Gdi::HDC, area: RECT, color: COLORREF) {
     let brush = CreateSolidBrush(color);
     FillRect(hdc, &area, brush);
     let _ = DeleteObject(HGDIOBJ(brush.0));
@@ -603,7 +784,8 @@ fn paint() {
         let old_bitmap = SelectObject(mem_dc, HGDIOBJ(bitmap.0));
         fill_rect_color(mem_dc, rect(0, 0, lay.width, lay.height), colors.bg);
 
-        // Dong ho + ngay
+        let text = strings(st.settings.language);
+        // Clock and date
         let now = GetLocalTime();
         let clock = format!("{:02}:{:02}", now.wHour, now.wMinute);
         draw_text(
@@ -615,15 +797,56 @@ fn paint() {
             false,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-        let weekdays = [
-            "Chủ Nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy",
-        ];
-        let date_text = format!(
-            "{}, {} tháng {}",
-            weekdays[now.wDayOfWeek as usize % 7],
-            now.wDay,
-            now.wMonth
-        );
+        let date_text = match st.settings.language {
+            Language::En => {
+                let weekdays = [
+                    "Sunday",
+                    "Monday",
+                    "Tuesday",
+                    "Wednesday",
+                    "Thursday",
+                    "Friday",
+                    "Saturday",
+                ];
+                let months = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ];
+                format!(
+                    "{}, {} {}",
+                    weekdays[now.wDayOfWeek as usize % 7],
+                    months[(now.wMonth as usize - 1) % 12],
+                    now.wDay
+                )
+            }
+            Language::Vi => {
+                let weekdays = [
+                    "Chủ Nhật",
+                    "Thứ Hai",
+                    "Thứ Ba",
+                    "Thứ Tư",
+                    "Thứ Năm",
+                    "Thứ Sáu",
+                    "Thứ Bảy",
+                ];
+                format!(
+                    "{}, {} tháng {}",
+                    weekdays[now.wDayOfWeek as usize % 7],
+                    now.wDay,
+                    now.wMonth
+                )
+            }
+        };
         draw_text(
             mem_dc,
             &date_text,
@@ -634,7 +857,7 @@ fn paint() {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
 
-        // The dem nguoc
+        // Countdown card
         fill_rounded(mem_dc, lay.countdown, colors.countdown_bg, s(16));
         let cd = countdown(&st.settings);
         draw_text(
@@ -654,8 +877,13 @@ fn paint() {
         let text_x = lay.countdown.left + s(150);
         draw_text(
             mem_dc,
-            "ngày",
-            rect(text_x, lay.countdown.top + s(14), lay.countdown.right - s(48), lay.countdown.top + s(48)),
+            text.days,
+            rect(
+                text_x,
+                lay.countdown.top + s(14),
+                lay.countdown.right - s(48),
+                lay.countdown.top + s(48),
+            ),
             colors.countdown_fg,
             19,
             true,
@@ -663,28 +891,45 @@ fn paint() {
         );
         draw_text(
             mem_dc,
-            &st.settings.countdown_text,
-            rect(text_x, lay.countdown.top + s(46), lay.countdown.right - s(48), lay.countdown.top + s(76)),
+            st.settings.display_countdown_text(),
+            rect(
+                text_x,
+                lay.countdown.top + s(46),
+                lay.countdown.right - s(48),
+                lay.countdown.top + s(76),
+            ),
             colors.countdown_sub,
             16,
             false,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
-        let sub = if cd.arrived {
-            format!(
+        let sub = match (st.settings.language, cd.arrived) {
+            (Language::En, true) => format!(
+                "It is {:04}-{:02}-{:02} 🎉",
+                cd.target.0, cd.target.1, cd.target.2
+            ),
+            (Language::En, false) => format!(
+                "{}h {}m left · {:04}-{:02}-{:02}",
+                cd.hours, cd.minutes, cd.target.0, cd.target.1, cd.target.2
+            ),
+            (Language::Vi, true) => format!(
                 "Đã đến ngày {:02}/{:02}/{} 🎉",
                 cd.target.2, cd.target.1, cd.target.0
-            )
-        } else {
-            format!(
+            ),
+            (Language::Vi, false) => format!(
                 "còn {} giờ {} phút · {:02}/{:02}/{}",
                 cd.hours, cd.minutes, cd.target.2, cd.target.1, cd.target.0
-            )
+            ),
         };
         draw_text(
             mem_dc,
             &sub,
-            rect(text_x, lay.countdown.top + s(74), lay.countdown.right - s(48), lay.countdown.bottom - s(10)),
+            rect(
+                text_x,
+                lay.countdown.top + s(74),
+                lay.countdown.right - s(48),
+                lay.countdown.bottom - s(10),
+            ),
             colors.countdown_sub,
             13,
             false,
@@ -706,14 +951,19 @@ fn paint() {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
 
-        // Khung cai dat
+        // Settings panel
         if st.settings_open {
             let panel = lay.settings_panel;
             fill_rounded(mem_dc, panel, colors.panel, s(12));
             draw_text(
                 mem_dc,
-                "Chữ hiển thị:",
-                rect(panel.left + s(16), panel.top + s(12), panel.left + s(186), panel.top + s(46)),
+                text.display_text,
+                rect(
+                    panel.left + s(16),
+                    panel.top + s(12),
+                    panel.left + s(186),
+                    panel.top + s(46),
+                ),
                 colors.fg,
                 14,
                 false,
@@ -721,8 +971,13 @@ fn paint() {
             );
             draw_text(
                 mem_dc,
-                "Ngày đích (YYYY-MM-DD):",
-                rect(panel.left + s(16), panel.top + s(56), panel.left + s(186), panel.top + s(90)),
+                text.target_date,
+                rect(
+                    panel.left + s(16),
+                    panel.top + s(56),
+                    panel.left + s(186),
+                    panel.top + s(90),
+                ),
                 colors.fg,
                 14,
                 false,
@@ -730,8 +985,13 @@ fn paint() {
             );
             draw_text(
                 mem_dc,
-                "Phím tắt mở/đóng:",
-                rect(panel.left + s(16), panel.top + s(100), panel.left + s(186), panel.top + s(134)),
+                text.shortcut,
+                rect(
+                    panel.left + s(16),
+                    panel.top + s(100),
+                    panel.left + s(186),
+                    panel.top + s(134),
+                ),
                 colors.fg,
                 14,
                 false,
@@ -745,7 +1005,7 @@ fn paint() {
             );
             fill_rounded(mem_dc, st.shortcut_rect, colors.bg, s(8));
             let shortcut_label = if st.capturing {
-                "Bấm tổ hợp phím mới…".to_string()
+                text.press_new_shortcut.to_string()
             } else {
                 shortcut_name(st.settings.shortcut_mods, st.settings.shortcut_vk)
             };
@@ -753,21 +1013,176 @@ fn paint() {
                 mem_dc,
                 &shortcut_label,
                 st.shortcut_rect,
-                if st.capturing { colors.accent } else { colors.fg },
+                if st.capturing {
+                    colors.accent
+                } else {
+                    colors.fg
+                },
                 14,
                 true,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
+            // Language switch: English (default) / Vietnamese.
+            draw_text(
+                mem_dc,
+                text.language,
+                rect(
+                    panel.left + s(16),
+                    panel.top + s(144),
+                    panel.left + s(186),
+                    panel.top + s(178),
+                ),
+                colors.fg,
+                14,
+                false,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+            st.lang_en_rect = rect(
+                panel.left + s(190),
+                panel.top + s(144),
+                panel.left + s(300),
+                panel.top + s(180),
+            );
+            st.lang_vi_rect = rect(
+                panel.left + s(308),
+                panel.top + s(144),
+                panel.left + s(430),
+                panel.top + s(180),
+            );
+            for (area, label, active) in [
+                (
+                    st.lang_en_rect,
+                    "English",
+                    st.settings.language == Language::En,
+                ),
+                (
+                    st.lang_vi_rect,
+                    "Tiếng Việt",
+                    st.settings.language == Language::Vi,
+                ),
+            ] {
+                fill_rounded(
+                    mem_dc,
+                    area,
+                    if active { colors.accent } else { colors.bg },
+                    s(8),
+                );
+                draw_text(
+                    mem_dc,
+                    label,
+                    area,
+                    if active {
+                        rgb(0xff, 0xff, 0xff)
+                    } else {
+                        colors.fg
+                    },
+                    14,
+                    active,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+            }
+            // Auto-update toggle and status / action button.
+            draw_text(
+                mem_dc,
+                text.auto_update,
+                rect(
+                    panel.left + s(16),
+                    panel.top + s(188),
+                    panel.left + s(186),
+                    panel.top + s(222),
+                ),
+                colors.fg,
+                14,
+                false,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+            st.auto_update_rect = rect(
+                panel.left + s(190),
+                panel.top + s(188),
+                panel.left + s(300),
+                panel.top + s(224),
+            );
+            fill_rounded(
+                mem_dc,
+                st.auto_update_rect,
+                if st.settings.auto_update {
+                    colors.accent
+                } else {
+                    colors.bg
+                },
+                s(8),
+            );
+            draw_text(
+                mem_dc,
+                if st.settings.auto_update {
+                    text.on
+                } else {
+                    text.off
+                },
+                st.auto_update_rect,
+                if st.settings.auto_update {
+                    rgb(0xff, 0xff, 0xff)
+                } else {
+                    colors.fg
+                },
+                14,
+                st.settings.auto_update,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+            st.update_rect = rect(
+                panel.left + s(308),
+                panel.top + s(188),
+                panel.right - s(16),
+                panel.top + s(224),
+            );
+            let update_label = update_button_label(&text);
+            fill_rounded(
+                mem_dc,
+                st.update_rect,
+                if update_status() == UPDATE_READY {
+                    colors.accent
+                } else {
+                    colors.bg
+                },
+                s(8),
+            );
+            draw_text(
+                mem_dc,
+                &update_label,
+                st.update_rect,
+                if update_status() == UPDATE_READY {
+                    rgb(0xff, 0xff, 0xff)
+                } else {
+                    colors.fg
+                },
+                13,
+                update_status() == UPDATE_READY,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            draw_text(
+                mem_dc,
+                &format!("PeekTodo v{}", env!("CARGO_PKG_VERSION")),
+                rect(
+                    panel.left + s(190),
+                    panel.top + s(228),
+                    panel.right - s(16),
+                    panel.top + s(256),
+                ),
+                colors.muted,
+                12,
+                false,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
             st.save_rect = rect(
                 panel.left + s(16),
-                panel.top + s(146),
+                panel.top + s(262),
                 panel.left + s(110),
-                panel.top + s(184),
+                panel.top + s(300),
             );
             fill_rounded(mem_dc, st.save_rect, colors.accent, s(8));
             draw_text(
                 mem_dc,
-                "Lưu",
+                text.save,
                 st.save_rect,
                 rgb(0xff, 0xff, 0xff),
                 14,
@@ -776,14 +1191,14 @@ fn paint() {
             );
             st.default_rect = rect(
                 panel.left + s(122),
-                panel.top + s(146),
+                panel.top + s(262),
                 panel.left + s(262),
-                panel.top + s(184),
+                panel.top + s(300),
             );
             fill_rounded(mem_dc, st.default_rect, colors.bg, s(8));
             draw_text(
                 mem_dc,
-                "Mặc định Tết",
+                text.reset_tet,
                 st.default_rect,
                 colors.fg,
                 14,
@@ -794,7 +1209,12 @@ fn paint() {
                 draw_text(
                     mem_dc,
                     &st.error_text.clone(),
-                    rect(panel.left + s(274), panel.top + s(146), panel.right - s(12), panel.top + s(184)),
+                    rect(
+                        panel.left + s(274),
+                        panel.top + s(262),
+                        panel.right - s(12),
+                        panel.top + s(300),
+                    ),
                     rgb(0xff, 0x6b, 0x6b),
                     13,
                     false,
@@ -803,10 +1223,10 @@ fn paint() {
             }
         }
 
-        // Tieu de danh sach
+        // List heading
         draw_text(
             mem_dc,
-            "Việc cần làm",
+            text.todo_title,
             rect(s(24), lay.header_y, s(300), lay.header_y + s(32)),
             colors.fg,
             17,
@@ -816,8 +1236,22 @@ fn paint() {
         if !st.todos.is_empty() {
             draw_text(
                 mem_dc,
-                &format!("{} việc", st.todos.len()),
-                rect(lay.width - s(224), lay.header_y, lay.width - s(24), lay.header_y + s(32)),
+                &match st.settings.language {
+                    Language::En => {
+                        if st.todos.len() == 1 {
+                            "1 item".to_string()
+                        } else {
+                            format!("{} items", st.todos.len())
+                        }
+                    }
+                    Language::Vi => format!("{} việc", st.todos.len()),
+                },
+                rect(
+                    lay.width - s(224),
+                    lay.header_y,
+                    lay.width - s(24),
+                    lay.header_y + s(32),
+                ),
                 colors.muted,
                 13,
                 false,
@@ -825,7 +1259,7 @@ fn paint() {
             );
         }
 
-        // Danh sach viec: the rong het bang, chi co nut xoa
+        // Task list: full-width cards with only a delete button.
         st.delete_rects.clear();
         let row_h = s(58);
         let gap = s(6);
@@ -840,8 +1274,13 @@ fn paint() {
         if st.todos.is_empty() {
             draw_text(
                 mem_dc,
-                "Chưa có việc nào. Gõ ở trên rồi Enter.",
-                rect(lay.list.left, lay.list.top, lay.list.right, lay.list.top + row_h),
+                text.empty,
+                rect(
+                    lay.list.left,
+                    lay.list.top,
+                    lay.list.right,
+                    lay.list.top + row_h,
+                ),
                 colors.muted,
                 14,
                 false,
@@ -859,13 +1298,23 @@ fn paint() {
             draw_text(
                 mem_dc,
                 todo,
-                rect(card.left + s(16), top + s(6), card.right - s(56), bottom - s(6)),
+                rect(
+                    card.left + s(16),
+                    top + s(6),
+                    card.right - s(56),
+                    bottom - s(6),
+                ),
                 colors.fg,
                 15,
                 false,
                 DT_LEFT | DT_VCENTER | DT_WORDBREAK | DT_END_ELLIPSIS,
             );
-            let delete_rect = rect(card.right - s(48), top + s(9), card.right - s(8), bottom - s(9));
+            let delete_rect = rect(
+                card.right - s(48),
+                top + s(9),
+                card.right - s(8),
+                bottom - s(9),
+            );
             st.delete_rects.push((delete_rect, index));
             draw_text(
                 mem_dc,
@@ -878,13 +1327,17 @@ fn paint() {
             );
         }
 
-        // Thanh cuon mong, chi hien khi tran
-        st.track_rect = rect(lay.list.right - s(10), lay.list.top, lay.list.right - s(2), lay.list.bottom);
+        // Thin scrollbar, shown only when the list overflows.
+        st.track_rect = rect(
+            lay.list.right - s(10),
+            lay.list.top,
+            lay.list.right - s(2),
+            lay.list.bottom,
+        );
         st.thumb_rect = rect(0, 0, 0, 0);
         if max_scroll > 0 {
             let thumb_h = (viewport_h * viewport_h / content_h).max(s(40));
-            let thumb_y = lay.list.top
-                + (viewport_h - thumb_h) * st.scroll / max_scroll.max(1);
+            let thumb_y = lay.list.top + (viewport_h - thumb_h) * st.scroll / max_scroll.max(1);
             st.thumb_rect = rect(
                 lay.list.right - s(8),
                 thumb_y,
@@ -894,7 +1347,7 @@ fn paint() {
             fill_rounded(mem_dc, st.thumb_rect, colors.muted, s(4));
         }
 
-        // Thanh duoi
+        // Footer
         fill_rect_color(mem_dc, lay.footer, colors.footer);
         let user = std::env::var("USERNAME").unwrap_or_default();
         draw_text(
@@ -906,21 +1359,32 @@ fn paint() {
             false,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-        st.quit_rect = rect(lay.width - s(210), lay.footer.top + s(8), lay.width - s(150), lay.footer.bottom - s(8));
+        st.quit_rect = rect(
+            lay.width - s(210),
+            lay.footer.top + s(8),
+            lay.width - s(150),
+            lay.footer.bottom - s(8),
+        );
         draw_text(
             mem_dc,
-            "Thoát",
+            text.quit,
             st.quit_rect,
             colors.muted,
             13,
             false,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
-        st.hide_rect = rect(lay.width - s(142), lay.footer.top + s(8), lay.width - s(16), lay.footer.bottom - s(8));
+        st.hide_rect = rect(
+            lay.width - s(142),
+            lay.footer.top + s(8),
+            lay.width - s(16),
+            lay.footer.bottom - s(8),
+        );
         draw_text(
             mem_dc,
             &format!(
-                "Ẩn  ({})",
+                "{}  ({})",
+                text.hide,
                 shortcut_name(st.settings.shortcut_mods, st.settings.shortcut_vk)
             ),
             st.hide_rect,
@@ -938,7 +1402,7 @@ fn paint() {
     }
 }
 
-// ---------------------------------------------------------------- hanh dong
+// ---------------------------------------------------------------- actions
 
 fn tick_count() -> u64 {
     unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
@@ -1024,16 +1488,27 @@ fn add_todo() {
     invalidate();
 }
 
+fn set_placeholder() {
+    let st = state();
+    let placeholder = wide(strings(st.settings.language).placeholder);
+    unsafe {
+        SendMessageW(
+            st.entry,
+            0x1501, // EM_SETCUEBANNER
+            WPARAM(1),
+            LPARAM(placeholder.as_ptr() as isize),
+        );
+    }
+}
+
 fn fill_settings_controls() {
     let st = state();
-    set_control_text(st.edit_text, &st.settings.countdown_text.clone());
-    let target = st
-        .settings
-        .countdown_date
-        .unwrap_or_else(|| {
-            let now = unsafe { GetLocalTime() };
-            next_tet((now.wYear as i32, now.wMonth as u32, now.wDay as u32))
-        });
+    let shown = st.settings.display_countdown_text().to_string();
+    set_control_text(st.edit_text, &shown);
+    let target = st.settings.countdown_date.unwrap_or_else(|| {
+        let now = unsafe { GetLocalTime() };
+        next_tet((now.wYear as i32, now.wMonth as u32, now.wDay as u32))
+    });
     set_control_text(
         st.edit_date,
         &format!("{:04}-{:02}-{:02}", target.0, target.1, target.2),
@@ -1048,7 +1523,10 @@ fn save_countdown_settings() {
     match parse_date(&raw_date) {
         Some(date) => {
             st.settings.countdown_text = if text.is_empty() {
-                DEFAULT_COUNTDOWN_TEXT.to_string()
+                match st.settings.language {
+                    Language::En => DEFAULT_COUNTDOWN_TEXT_EN.to_string(),
+                    Language::Vi => DEFAULT_COUNTDOWN_TEXT_VI.to_string(),
+                }
             } else {
                 text
             };
@@ -1060,7 +1538,7 @@ fn save_countdown_settings() {
             invalidate();
         }
         None => {
-            st.error_text = "Ngày chưa đúng dạng YYYY-MM-DD".to_string();
+            st.error_text = strings(st.settings.language).date_error.to_string();
             invalidate();
         }
     }
@@ -1068,7 +1546,10 @@ fn save_countdown_settings() {
 
 fn reset_countdown_settings() {
     let st = state();
-    st.settings.countdown_text = DEFAULT_COUNTDOWN_TEXT.to_string();
+    st.settings.countdown_text = match st.settings.language {
+        Language::En => DEFAULT_COUNTDOWN_TEXT_EN.to_string(),
+        Language::Vi => DEFAULT_COUNTDOWN_TEXT_VI.to_string(),
+    };
     st.settings.countdown_date = None;
     save_settings(&st.settings);
     fill_settings_controls();
@@ -1082,6 +1563,235 @@ fn apply_shortcut(mods: u32, vk: u32) {
     SHORTCUT_MODS.store(mods, Ordering::SeqCst);
     SHORTCUT_VK.store(vk, Ordering::SeqCst);
     save_settings(&st.settings);
+}
+
+// ---------------------------------------------------------------- updates
+//
+// Auto-update against GitHub Releases of fkitvn/peek-todo. On startup
+// (when enabled) and on demand from Settings, a background thread asks
+// the GitHub API for the latest release, downloads PeekTodo.exe plus its
+// .sha256 file with the curl.exe that ships with Windows, verifies the
+// hash, and then offers "Restart to update". Installing swaps the exe
+// after this process exits, via a small .cmd helper in the data folder.
+
+const UPDATE_IDLE: u32 = 0;
+const UPDATE_CHECKING: u32 = 1;
+const UPDATE_UP_TO_DATE: u32 = 2;
+const UPDATE_READY: u32 = 3;
+const UPDATE_FAILED: u32 = 4;
+
+static UPDATE_STATUS: AtomicU32 = AtomicU32::new(UPDATE_IDLE);
+static UPDATE_VERSION: Mutex<String> = Mutex::new(String::new());
+static UPDATE_PATH: Mutex<PathBuf> = Mutex::new(PathBuf::new());
+
+fn update_status() -> u32 {
+    UPDATE_STATUS.load(Ordering::SeqCst)
+}
+
+fn update_button_label(text: &Strings) -> String {
+    match update_status() {
+        UPDATE_CHECKING => text.checking.to_string(),
+        UPDATE_UP_TO_DATE => text.up_to_date.to_string(),
+        UPDATE_FAILED => text.update_failed.to_string(),
+        UPDATE_READY => {
+            let version = UPDATE_VERSION.lock().map(|v| v.clone()).unwrap_or_default();
+            match state().settings.language {
+                Language::En => format!("Restart to update to {version}"),
+                Language::Vi => format!("Khởi động lại để cập nhật {version}"),
+            }
+        }
+        _ => text.check_updates.to_string(),
+    }
+}
+
+fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = text.trim().trim_start_matches('v').split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next().unwrap_or("0").parse().ok()?;
+    let patch: u32 = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    match (parse_version(latest), parse_version(current)) {
+        (Some(latest), Some(current)) => latest > current,
+        _ => false,
+    }
+}
+
+/// Pull a `"key": "value"` string out of the GitHub API JSON without
+/// pulling in a JSON dependency for two fields.
+fn json_string<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let after_key = &json[json.find(&needle)? + needle.len()..];
+    let after_colon = &after_key[after_key.find(':')? + 1..];
+    let start = after_colon.find('"')? + 1;
+    let rest = &after_colon[start..];
+    Some(&rest[..rest.find('"')?])
+}
+
+/// Download URL of one release asset, found by its file name.
+fn asset_url<'a>(json: &'a str, file_name: &str) -> Option<&'a str> {
+    let needle = format!("\"name\": \"{file_name}\"");
+    let asset = &json[json.find(&needle)?..];
+    json_string(asset, "browser_download_url")
+}
+
+fn run_hidden(program: &str, args: &[&str]) -> Option<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new(program)
+        .args(args)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .ok()
+}
+
+fn sha256_of_file(path: &Path) -> Option<String> {
+    let output = run_hidden(
+        "certutil",
+        &["-hashfile", &path.to_string_lossy(), "SHA256"],
+    )?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let cleaned: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        if cleaned.len() == 64 && cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(cleaned.to_lowercase());
+        }
+    }
+    None
+}
+
+fn check_for_updates() {
+    if UPDATE_STATUS
+        .compare_exchange(
+            UPDATE_IDLE,
+            UPDATE_CHECKING,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        )
+        .is_err()
+        && UPDATE_STATUS
+            .compare_exchange(
+                UPDATE_FAILED,
+                UPDATE_CHECKING,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_err()
+        && UPDATE_STATUS
+            .compare_exchange(
+                UPDATE_UP_TO_DATE,
+                UPDATE_CHECKING,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_err()
+    {
+        return; // already checking, or an update is ready to install
+    }
+    std::thread::spawn(|| {
+        let status = download_latest_release().unwrap_or(UPDATE_FAILED);
+        UPDATE_STATUS.store(status, Ordering::SeqCst);
+        let hwnd = HWND(MAIN_HWND.load(Ordering::SeqCst));
+        if hwnd.0 != 0 {
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_UPDATE_DONE, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+}
+
+fn download_latest_release() -> Option<u32> {
+    let api = "https://api.github.com/repos/fkitvn/peek-todo/releases/latest";
+    let output = run_hidden(
+        "curl.exe",
+        &[
+            "-fsSL",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            concat!("User-Agent: PeekTodo/", env!("CARGO_PKG_VERSION")),
+            api,
+        ],
+    )?;
+    if !output.status.success() {
+        return None;
+    }
+    let json = String::from_utf8_lossy(&output.stdout);
+    let tag = json_string(&json, "tag_name")?.to_string();
+    if !is_newer_version(&tag, env!("CARGO_PKG_VERSION")) {
+        return Some(UPDATE_UP_TO_DATE);
+    }
+    let exe_url = asset_url(&json, "PeekTodo.exe")?.to_string();
+    let sha_url = asset_url(&json, "PeekTodo.exe.sha256")?.to_string();
+    // Only ever download from this project's own GitHub releases.
+    let prefix = "https://github.com/fkitvn/peek-todo/releases/download/";
+    if !exe_url.starts_with(prefix) || !sha_url.starts_with(prefix) {
+        return None;
+    }
+    let dir = data_dir().join("update");
+    std::fs::create_dir_all(&dir).ok()?;
+    let exe_path = dir.join(format!("PeekTodo-{tag}.exe"));
+    let download = run_hidden(
+        "curl.exe",
+        &["-fsSL", "-o", &exe_path.to_string_lossy(), &exe_url],
+    )?;
+    if !download.status.success()
+        || std::fs::metadata(&exe_path).map(|m| m.len()).unwrap_or(0) < 50_000
+    {
+        let _ = std::fs::remove_file(&exe_path);
+        return None;
+    }
+    // Verify the download against the release's published SHA256.
+    let sha_output = run_hidden("curl.exe", &["-fsSL", &sha_url])?;
+    let sha_text = String::from_utf8_lossy(&sha_output.stdout);
+    let expected = sha_text.split_whitespace().next()?.to_lowercase();
+    if sha256_of_file(&exe_path).as_deref() != Some(expected.as_str()) {
+        let _ = std::fs::remove_file(&exe_path);
+        return None;
+    }
+    if let Ok(mut version) = UPDATE_VERSION.lock() {
+        *version = tag;
+    }
+    if let Ok(mut path) = UPDATE_PATH.lock() {
+        *path = exe_path;
+    }
+    Some(UPDATE_READY)
+}
+
+fn install_update_and_restart() {
+    let new_exe = match UPDATE_PATH.lock() {
+        Ok(path) if !path.as_os_str().is_empty() => path.clone(),
+        _ => return,
+    };
+    let current_exe = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(_) => return,
+    };
+    let script_path = data_dir().join("update").join("install-update.cmd");
+    let script = format!(
+        "@echo off\r\n\
+         :wait\r\n\
+         tasklist /FI \"PID eq {pid}\" | find \"{pid}\" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n\
+         copy /Y \"{new}\" \"{current}\" >nul && start \"\" \"{current}\" && exit\r\n\
+         start \"\" \"{new}\"\r\n",
+        pid = std::process::id(),
+        new = new_exe.display(),
+        current = current_exe.display(),
+    );
+    if std::fs::write(&script_path, script).is_err() {
+        return;
+    }
+    use std::os::windows::process::CommandExt;
+    let spawned = std::process::Command::new("cmd.exe")
+        .args(["/C", &script_path.to_string_lossy()])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn();
+    if spawned.is_ok() {
+        unsafe {
+            let _ = DestroyWindow(state().hwnd);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- hook
@@ -1133,7 +1843,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
                         if !TRIGGER_DOWN.swap(true, Ordering::SeqCst) {
                             let _ = PostMessageW(hwnd, WM_TOGGLE, WPARAM(0), LPARAM(0));
                         }
-                        return LRESULT(1); // chan phim, bang Widgets goc khong mo
+                        return LRESULT(1); // Swallow the key so the stock Widgets panel stays closed.
                     }
                 } else if is_up && TRIGGER_DOWN.swap(false, Ordering::SeqCst) {
                     return LRESULT(1);
@@ -1145,25 +1855,18 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
 }
 
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0
-        && (wparam.0 as u32 == WM_LBUTTONDOWN || wparam.0 as u32 == WM_RBUTTONDOWN)
-    {
+    if code >= 0 && (wparam.0 as u32 == WM_LBUTTONDOWN || wparam.0 as u32 == WM_RBUTTONDOWN) {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
         if info.flags & LLKHF_INJECTED.0 == 0 {
             let hwnd = HWND(MAIN_HWND.load(Ordering::SeqCst));
             let packed = ((info.pt.x as i64) << 32) | (info.pt.y as i64 & 0xffff_ffff);
-            let _ = PostMessageW(
-                hwnd,
-                WM_OUTSIDE_CLICK,
-                WPARAM(0),
-                LPARAM(packed as isize),
-            );
+            let _ = PostMessageW(hwnd, WM_OUTSIDE_CLICK, WPARAM(0), LPARAM(packed as isize));
         }
     }
     CallNextHookEx(None, code, wparam, lparam)
 }
 
-// ---------------------------------------------------------------- cua so
+// ---------------------------------------------------------------- window
 
 unsafe extern "system" fn entry_proc(
     hwnd: HWND,
@@ -1218,6 +1921,36 @@ fn handle_click(point: POINT) {
         }
         if in_rect(point, &st.default_rect) {
             reset_countdown_settings();
+            return;
+        }
+        if in_rect(point, &st.lang_en_rect) || in_rect(point, &st.lang_vi_rect) {
+            st.settings.language = if in_rect(point, &st.lang_vi_rect) {
+                Language::Vi
+            } else {
+                Language::En
+            };
+            save_settings(&st.settings);
+            set_placeholder();
+            fill_settings_controls();
+            invalidate();
+            return;
+        }
+        if in_rect(point, &st.auto_update_rect) {
+            st.settings.auto_update = !st.settings.auto_update;
+            save_settings(&st.settings);
+            if st.settings.auto_update {
+                check_for_updates();
+            }
+            invalidate();
+            return;
+        }
+        if in_rect(point, &st.update_rect) {
+            if update_status() == UPDATE_READY {
+                install_update_and_restart();
+            } else {
+                check_for_updates();
+            }
+            invalidate();
             return;
         }
     }
@@ -1276,6 +2009,10 @@ unsafe extern "system" fn wnd_proc(
             invalidate();
             LRESULT(0)
         }
+        WM_UPDATE_DONE => {
+            invalidate();
+            LRESULT(0)
+        }
         WM_OUTSIDE_CLICK => {
             let st = state();
             if st.visible && tick_count().saturating_sub(st.shown_tick) > 300 {
@@ -1316,7 +2053,11 @@ unsafe extern "system" fn wnd_proc(
                 || (st.settings_open
                     && (in_rect(point, &st.shortcut_rect)
                         || in_rect(point, &st.save_rect)
-                        || in_rect(point, &st.default_rect)))
+                        || in_rect(point, &st.default_rect)
+                        || in_rect(point, &st.lang_en_rect)
+                        || in_rect(point, &st.lang_vi_rect)
+                        || in_rect(point, &st.auto_update_rect)
+                        || in_rect(point, &st.update_rect)))
                 || st.delete_rects.iter().any(|(area, _)| in_rect(point, area));
             if let Ok(cursor) = LoadCursorW(None, if clickable { IDC_HAND } else { IDC_ARROW }) {
                 SetCursor(cursor);
@@ -1351,7 +2092,7 @@ unsafe extern "system" fn wnd_proc(
                 hide_window();
                 return LRESULT(0);
             }
-            // Ctrl+Q thoat han
+            // Ctrl+Q quits for good.
             if wparam.0 == 0x51 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 {
                 let _ = DestroyWindow(hwnd);
                 return LRESULT(0);
@@ -1361,7 +2102,7 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER => {
             let st = state();
             if wparam.0 == 2 {
-                // Truot tu trai vao
+                // Slide in from the left.
                 let target = s(8);
                 st.anim_x += ((target - st.anim_x) / 3).max(1);
                 if st.anim_x >= target {
@@ -1421,7 +2162,6 @@ fn create_edit(parent: HWND, instance: HINSTANCE) -> HWND {
             instance,
             None,
         )
-
     }
 }
 
@@ -1430,7 +2170,7 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
 
-        // Mot ban duy nhat: chay lai thi bat/tat ban dang chay roi thoat.
+        // Single instance: launching again toggles the running copy, then exits.
         let _mutex = CreateMutexW(None, false, w!("PeekTodoSingleInstance"));
         let already_running = matches!(
             GetLastError(),
@@ -1471,10 +2211,9 @@ fn main() {
             None,
             instance,
             None,
-        )
-;
+        );
 
-        // Bo goc tron kieu Windows 11
+        // Windows 11-style rounded corners.
         let corner = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -1486,19 +2225,23 @@ fn main() {
         let entry = create_edit(hwnd, instance);
         let edit_text = create_edit(hwnd, instance);
         let edit_date = create_edit(hwnd, instance);
-        // Placeholder cho o nhap chinh
-        let placeholder = wide("Thêm việc cần làm…");
+        // Placeholder for the main entry.
+        let placeholder = wide(strings(settings.language).placeholder);
         SendMessageW(
             entry,
             0x1501, // EM_SETCUEBANNER
             WPARAM(1),
             LPARAM(placeholder.as_ptr() as isize),
         );
-        // Subclass cac o nhap de bat Enter/Esc
+        // Subclass the entries to catch Enter/Esc.
         let original = GetWindowLongPtrW(entry, GWLP_WNDPROC);
         ENTRY_PROC.store(original, Ordering::SeqCst);
         for control in [entry, edit_text, edit_date] {
-            SetWindowLongPtrW(control, GWLP_WNDPROC, entry_proc as *const () as usize as isize);
+            SetWindowLongPtrW(
+                control,
+                GWLP_WNDPROC,
+                entry_proc as *const () as usize as isize,
+            );
         }
 
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
@@ -1522,6 +2265,10 @@ fn main() {
             save_rect: RECT::default(),
             default_rect: RECT::default(),
             shortcut_rect: RECT::default(),
+            lang_en_rect: RECT::default(),
+            lang_vi_rect: RECT::default(),
+            auto_update_rect: RECT::default(),
+            update_rect: RECT::default(),
             hide_rect: RECT::default(),
             quit_rect: RECT::default(),
             thumb_rect: RECT::default(),
@@ -1534,12 +2281,15 @@ fn main() {
 
         let keyboard_hook_handle: HHOOK =
             SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), instance, 0)
-                .expect("khong cai duoc hook ban phim");
+                .expect("could not install the keyboard hook");
         let mouse_hook_handle: HHOOK =
             SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), instance, 0)
-                .expect("khong cai duoc hook chuot");
+                .expect("could not install the mouse hook");
 
         let _ = SetTimer(hwnd, 1, 1000, None);
+        if state().settings.auto_update {
+            check_for_updates();
+        }
         if !std::env::args().any(|arg| arg == "--hidden") {
             show_window();
         }
@@ -1553,5 +2303,42 @@ fn main() {
         let _ = UnhookWindowsHookEx(mouse_hook_handle);
         let _ = CW_USEDEFAULT;
         let _ = GetCursorPos(&mut POINT::default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_comparison() {
+        assert!(is_newer_version("v1.1.0", "1.0.0"));
+        assert!(is_newer_version("v1.0.1", "1.0.0"));
+        assert!(!is_newer_version("v1.0.0", "1.0.0"));
+        assert!(!is_newer_version("v0.9.9", "1.0.0"));
+        assert!(!is_newer_version("not-a-version", "1.0.0"));
+    }
+
+    #[test]
+    fn release_json_parsing() {
+        let json = r#"{"tag_name": "v1.2.3", "assets": [
+            {"name": "PeekTodo.exe", "browser_download_url": "https://github.com/fkitvn/peek-todo/releases/download/v1.2.3/PeekTodo.exe"},
+            {"name": "PeekTodo.exe.sha256", "browser_download_url": "https://github.com/fkitvn/peek-todo/releases/download/v1.2.3/PeekTodo.exe.sha256"}
+        ]}"#;
+        assert_eq!(json_string(json, "tag_name"), Some("v1.2.3"));
+        assert!(asset_url(json, "PeekTodo.exe")
+            .unwrap()
+            .ends_with("/PeekTodo.exe"));
+        assert!(asset_url(json, "PeekTodo.exe.sha256")
+            .unwrap()
+            .ends_with(".sha256"));
+        assert_eq!(asset_url(json, "missing.zip"), None);
+    }
+
+    #[test]
+    fn date_math() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(parse_date("2027-02-06"), Some((2027, 2, 6)));
+        assert_eq!(parse_date("06/02/2027"), None);
     }
 }

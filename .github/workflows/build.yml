@@ -25,6 +25,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Lint with Clippy
+        run: cargo clippy --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked
+
       - name: Build PeekTodo.exe
         run: cargo build --release --locked
 
