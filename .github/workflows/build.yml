@@ -1,0 +1,85 @@
+name: Build and release PeekTodo
+
+on:
+  push:
+    branches: [main, prod]
+  pull_request:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: peek-todo-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build PeekTodo.exe
+        run: cargo build --release --locked
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PeekTodo
+          path: target/release/PeekTodo.exe
+          if-no-files-found: error
+
+      # Moi lan day code len branch prod: tu tang patch version,
+      # tao tag + GitHub Release kem PeekTodo.exe.
+      # Lan dau dung version trong Cargo.toml (1.0.0 -> v1.0.0),
+      # cac lan sau v1.0.1, v1.0.2, ...
+      - name: Create new version release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $cargoVersion = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"').Matches[0]
+          $major = [int]$cargoVersion.Groups[1].Value
+          $minor = [int]$cargoVersion.Groups[2].Value
+          $patch = [int]$cargoVersion.Groups[3].Value
+
+          $latestTag = git tag --list 'v*.*.*' --sort=-version:refname | Select-Object -First 1
+          if ($latestTag -match '^v(\d+)\.(\d+)\.(\d+)$') {
+            $tagMajor = [int]$Matches[1]
+            $tagMinor = [int]$Matches[2]
+            $tagPatch = [int]$Matches[3]
+            # Neu Cargo.toml da tang major/minor thi theo Cargo.toml,
+            # con khong thi tang patch tu tag moi nhat.
+            if ($major -gt $tagMajor -or ($major -eq $tagMajor -and $minor -gt $tagMinor)) {
+              $patch = 0
+            } else {
+              $major = $tagMajor
+              $minor = $tagMinor
+              $patch = $tagPatch + 1
+            }
+          }
+
+          do {
+            $tag = "v$major.$minor.$patch"
+            $exists = git tag --list $tag
+            if ($exists) { $patch++ }
+          } while ($exists)
+
+          $hash = (Get-FileHash target/release/PeekTodo.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  PeekTodo.exe" | Out-File -Encoding ascii target/release/PeekTodo.exe.sha256
+
+          Write-Host "Creating release $tag"
+          gh release create $tag `
+            target/release/PeekTodo.exe `
+            target/release/PeekTodo.exe.sha256 `
+            --target $env:GITHUB_SHA `
+            --title "PeekTodo $tag" `
+            --generate-notes
