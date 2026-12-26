@@ -1492,9 +1492,11 @@ fn add_todo() {
     if text.is_empty() {
         return;
     }
-    st.todos.insert(0, text);
+    // New items go to the bottom of the list; scroll down to show them
+    // (painting clamps the scroll offset to the actual maximum).
+    st.todos.push(text);
     save_todos(&st.todos);
-    st.scroll = 0;
+    st.scroll = i32::MAX / 2;
     set_control_text(st.entry, "");
     invalidate();
 }

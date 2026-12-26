@@ -8,6 +8,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- New to-dos are appended to the bottom of the list (and the list scrolls
+  to show them) instead of appearing at the top.
+
+### Changed
+
 - Upgraded the `windows` crate from 0.52 to 0.101 and GitHub Actions
   (`checkout`, `upload-artifact`) to v7. Dependabot now targets `dev`
   instead of the `prod` release branch.
