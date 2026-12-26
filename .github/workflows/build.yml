@@ -38,7 +38,7 @@ jobs:
         run: cargo build --release --locked
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PeekTodo
           path: target/release/PeekTodo.exe
