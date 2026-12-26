@@ -7,7 +7,7 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use windows::core::{w, PCWSTR};
@@ -1445,6 +1445,7 @@ fn show_window() {
     }
     layout_controls();
     invalidate();
+    maybe_check_for_updates();
 }
 
 fn hide_window() {
@@ -1454,6 +1455,17 @@ fn hide_window() {
     CAPTURING.store(false, Ordering::SeqCst);
     unsafe {
         let _ = ShowWindow(st.hwnd, SW_HIDE);
+    }
+    maybe_auto_install_update();
+}
+
+/// Fully automatic upgrade: once a newer release is downloaded and
+/// verified, install it silently as soon as the panel is hidden, then
+/// relaunch in the background. Never interrupts the user mid-typing.
+fn maybe_auto_install_update() {
+    let st = state();
+    if st.settings.auto_update && !st.visible && update_status() == UPDATE_READY {
+        install_update_and_restart(true);
     }
 }
 
@@ -1581,11 +1593,15 @@ fn apply_shortcut(mods: u32, vk: u32) {
 // ---------------------------------------------------------------- updates
 //
 // Auto-update against GitHub Releases of fkitvn/peek-todo. On startup
-// (when enabled) and on demand from Settings, a background thread asks
-// the GitHub API for the latest release, downloads PeekTodo.exe plus its
-// .sha256 file with the curl.exe that ships with Windows, verifies the
-// hash, and then offers "Restart to update". Installing swaps the exe
-// after this process exits, via a small .cmd helper in the data folder.
+// (when enabled), every 6 hours while running, and on demand from
+// Settings, a background thread asks the GitHub API for the latest
+// release, downloads PeekTodo.exe plus its .sha256 file with the
+// curl.exe that ships with Windows, verifies the hash, and installs it
+// silently once the panel is hidden (Settings can install immediately).
+// Installing swaps the exe after this process exits, via a small .cmd
+// helper in the data folder. The installed tag is remembered so the
+// same release is never installed twice, even if the version compiled
+// into the exe ever disagrees with its release tag.
 
 const UPDATE_IDLE: u32 = 0;
 const UPDATE_CHECKING: u32 = 1;
@@ -1596,6 +1612,7 @@ const UPDATE_FAILED: u32 = 4;
 static UPDATE_STATUS: AtomicU32 = AtomicU32::new(UPDATE_IDLE);
 static UPDATE_VERSION: Mutex<String> = Mutex::new(String::new());
 static UPDATE_PATH: Mutex<PathBuf> = Mutex::new(PathBuf::new());
+static LAST_UPDATE_CHECK: AtomicU64 = AtomicU64::new(0);
 
 fn update_status() -> u32 {
     UPDATE_STATUS.load(Ordering::SeqCst)
@@ -1674,7 +1691,20 @@ fn sha256_of_file(path: &Path) -> Option<String> {
     None
 }
 
+fn maybe_check_for_updates() {
+    // Re-check at most every 6 hours while the app keeps running, so a
+    // long-lived instance still picks up new releases on its own.
+    if !state().settings.auto_update {
+        return;
+    }
+    let last = LAST_UPDATE_CHECK.load(Ordering::SeqCst);
+    if last == 0 || tick_count().saturating_sub(last) > 6 * 60 * 60 * 1000 {
+        check_for_updates();
+    }
+}
+
 fn check_for_updates() {
+    LAST_UPDATE_CHECK.store(tick_count(), Ordering::SeqCst);
     if UPDATE_STATUS
         .compare_exchange(
             UPDATE_IDLE,
@@ -1735,6 +1765,15 @@ fn download_latest_release() -> Option<u32> {
     if !is_newer_version(&tag, env!("CARGO_PKG_VERSION")) {
         return Some(UPDATE_UP_TO_DATE);
     }
+    // Never install the same release twice: if this tag was already
+    // installed once, the running exe is that release even when its
+    // compiled-in version says otherwise.
+    let installed =
+        std::fs::read_to_string(data_dir().join("update").join("installed-version.txt"))
+            .unwrap_or_default();
+    if installed.trim() == tag {
+        return Some(UPDATE_UP_TO_DATE);
+    }
     let exe_url = asset_url(&json, "PeekTodo.exe")?.to_string();
     let sha_url = asset_url(&json, "PeekTodo.exe.sha256")?.to_string();
     // Only ever download from this project's own GitHub releases.
@@ -1772,7 +1811,7 @@ fn download_latest_release() -> Option<u32> {
     Some(UPDATE_READY)
 }
 
-fn install_update_and_restart() {
+fn install_update_and_restart(start_hidden: bool) {
     let new_exe = match UPDATE_PATH.lock() {
         Ok(path) if !path.as_os_str().is_empty() => path.clone(),
         _ => return,
@@ -1786,14 +1825,25 @@ fn install_update_and_restart() {
         "@echo off\r\n\
          :wait\r\n\
          tasklist /FI \"PID eq {pid}\" | find \"{pid}\" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n\
-         copy /Y \"{new}\" \"{current}\" >nul && start \"\" \"{current}\" && exit\r\n\
-         start \"\" \"{new}\"\r\n",
+         copy /Y \"{new}\" \"{current}\" >nul && start \"\" \"{current}\"{hidden} && exit\r\n\
+         start \"\" \"{new}\"{hidden}\r\n",
+        hidden = if start_hidden { " --hidden" } else { "" },
         pid = std::process::id(),
         new = new_exe.display(),
         current = current_exe.display(),
     );
     if std::fs::write(&script_path, script).is_err() {
         return;
+    }
+    // Remember which release is being installed, so the relaunched
+    // copy does not download and install it all over again.
+    if let Ok(version) = UPDATE_VERSION.lock() {
+        if !version.is_empty() {
+            let _ = std::fs::write(
+                data_dir().join("update").join("installed-version.txt"),
+                version.as_str(),
+            );
+        }
     }
     use std::os::windows::process::CommandExt;
     let spawned = std::process::Command::new("cmd.exe")
@@ -1964,7 +2014,7 @@ fn handle_click(point: POINT) {
         }
         if in_rect(point, &st.update_rect) {
             if update_status() == UPDATE_READY {
-                install_update_and_restart();
+                install_update_and_restart(false);
             } else {
                 check_for_updates();
             }
@@ -2029,6 +2079,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_UPDATE_DONE => {
             invalidate();
+            maybe_auto_install_update();
             LRESULT(0)
         }
         WM_OUTSIDE_CLICK => {
@@ -2136,13 +2187,19 @@ unsafe extern "system" fn wnd_proc(
                     0,
                     SWP_NOSIZE | SWP_NOACTIVATE,
                 );
-            } else if st.visible {
-                let light = system_light_theme();
-                if light != st.light {
-                    st.light = light;
-                    layout_controls();
+            } else {
+                // 1-second tick: also drives the 6-hour update re-check
+                // while the panel stays hidden (the check itself is
+                // gated, so calling it every tick is cheap).
+                maybe_check_for_updates();
+                if st.visible {
+                    let light = system_light_theme();
+                    if light != st.light {
+                        st.light = light;
+                        layout_controls();
+                    }
+                    invalidate();
                 }
-                invalidate();
             }
             LRESULT(0)
         }

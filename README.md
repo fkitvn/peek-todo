@@ -24,11 +24,11 @@ executable, no installer, no runtime, nothing else to set up.
 - **English and Vietnamese UI** — English by default; switch any time in
   Settings. Adding another language is a small, welcome contribution
   (see [CONTRIBUTING.md](CONTRIBUTING.md)).
-- **Auto-update from GitHub Releases** — PeekTodo checks for a newer
-  release on startup, downloads it in the background, verifies its
-  SHA256 against the published checksum, and offers
-  "Restart to update" in Settings. Turn it off in Settings if you prefer
-  to update manually.
+- **Fully automatic updates from GitHub Releases** — PeekTodo checks on
+  startup and every 6 hours, downloads and SHA256-verifies the new version
+  in the background, then installs it silently the next time the panel is
+  hidden and relaunches in the background. No clicks needed; turn it off
+  in Settings if you prefer manual updates.
 - **Follows your Windows theme** — light/dark switches with the system.
 - Click outside the panel to hide it; a thin scrollbar appears only when
   the list overflows. Launching the exe again toggles the running copy.

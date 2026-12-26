@@ -6,6 +6,21 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Release builds now stamp the release version into the exe before
+  building. Previously the exe always reported the `Cargo.toml`
+  version, so auto-update would have reinstalled the same release
+  forever. The app also remembers the last installed release tag and
+  never installs the same release twice.
+
+### Changed
+
+- Auto-update is now fully automatic: checks on startup and every 6 hours,
+  downloads and verifies in the background, then installs silently when
+  the panel is hidden and relaunches in the background — no button press
+  needed (the Settings button still allows updating immediately).
+
 ### Changed
 
 - New to-dos are appended to the bottom of the list (and the list scrolls

@@ -21,9 +21,9 @@ cần cài đặt, không cần runtime.
   năm sau. Sửa được chữ hiển thị và ngày đích trong Cài đặt.
 - **Giao diện Anh / Việt** — mặc định tiếng Anh, đổi bất cứ lúc nào
   trong Cài đặt.
-- **Tự động cập nhật từ GitHub Releases** — kiểm tra bản mới khi khởi
-  động, tải nền, kiểm tra SHA256, rồi hiện nút "Khởi động lại để cập
-  nhật" trong Cài đặt. Tắt được trong Cài đặt.
+- **Tự động nâng cấp từ GitHub Releases** — kiểm tra khi khởi động và mỗi
+  6 giờ, tải và kiểm tra SHA256 ở nền, rồi tự cài lặng lẽ khi bảng đang
+  ẩn và khởi động lại ở nền. Không cần bấm gì; tắt được trong Cài đặt.
 - **Light/dark theo Windows**, click ra ngoài là ẩn, thanh cuộn mỏng
   chỉ hiện khi danh sách tràn. Chạy exe lần nữa là mở/đóng bảng.
 

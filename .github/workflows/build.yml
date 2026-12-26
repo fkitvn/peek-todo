@@ -21,6 +21,56 @@ jobs:
         with:
           fetch-depth: 0
 
+      # On prod, work out the next release version BEFORE building and
+      # stamp it into Cargo.toml/Cargo.lock, so the version compiled
+      # into the exe (CARGO_PKG_VERSION, which auto-update compares
+      # against the latest release tag) matches the tag being released.
+      # Without this the exe always reports the Cargo.toml version and
+      # auto-update reinstalls the same release forever.
+      - name: Compute and stamp release version
+        if: github.ref == 'refs/heads/prod' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $cargoVersion = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"').Matches[0]
+          $major = [int]$cargoVersion.Groups[1].Value
+          $minor = [int]$cargoVersion.Groups[2].Value
+          $patch = [int]$cargoVersion.Groups[3].Value
+
+          $latestTag = git tag --list 'v*.*.*' --sort=-version:refname | Select-Object -First 1
+          if ($latestTag -match '^v(\d+)\.(\d+)\.(\d+)$') {
+            $tagMajor = [int]$Matches[1]
+            $tagMinor = [int]$Matches[2]
+            $tagPatch = [int]$Matches[3]
+            # Neu Cargo.toml da tang major/minor thi theo Cargo.toml,
+            # con khong thi tang patch tu tag moi nhat.
+            if ($major -gt $tagMajor -or ($major -eq $tagMajor -and $minor -gt $tagMinor)) {
+              $patch = 0
+            } else {
+              $major = $tagMajor
+              $minor = $tagMinor
+              $patch = $tagPatch + 1
+            }
+          }
+
+          do {
+            $tag = "v$major.$minor.$patch"
+            $exists = git tag --list $tag
+            if ($exists) { $patch++ }
+          } while ($exists)
+
+          $version = "$major.$minor.$patch"
+          $toml = [IO.File]::ReadAllText('Cargo.toml')
+          $toml = $toml -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$version`""
+          [IO.File]::WriteAllText('Cargo.toml', $toml)
+          $lock = [IO.File]::ReadAllText('Cargo.lock')
+          $lock = $lock -replace '(?s)(name = "peek-todo"\r?\nversion = ")[^"]+(")', "`${1}$version`${2}"
+          [IO.File]::WriteAllText('Cargo.lock', $lock)
+
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Release version $tag stamped into Cargo.toml/Cargo.lock"
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
@@ -55,33 +105,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-
-          $cargoVersion = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"').Matches[0]
-          $major = [int]$cargoVersion.Groups[1].Value
-          $minor = [int]$cargoVersion.Groups[2].Value
-          $patch = [int]$cargoVersion.Groups[3].Value
-
-          $latestTag = git tag --list 'v*.*.*' --sort=-version:refname | Select-Object -First 1
-          if ($latestTag -match '^v(\d+)\.(\d+)\.(\d+)$') {
-            $tagMajor = [int]$Matches[1]
-            $tagMinor = [int]$Matches[2]
-            $tagPatch = [int]$Matches[3]
-            # Neu Cargo.toml da tang major/minor thi theo Cargo.toml,
-            # con khong thi tang patch tu tag moi nhat.
-            if ($major -gt $tagMajor -or ($major -eq $tagMajor -and $minor -gt $tagMinor)) {
-              $patch = 0
-            } else {
-              $major = $tagMajor
-              $minor = $tagMinor
-              $patch = $tagPatch + 1
-            }
-          }
-
-          do {
-            $tag = "v$major.$minor.$patch"
-            $exists = git tag --list $tag
-            if ($exists) { $patch++ }
-          } while ($exists)
+          $tag = $env:RELEASE_TAG
+          if (-not $tag) { throw 'RELEASE_TAG was not set by the stamp step' }
 
           $hash = (Get-FileHash target/release/PeekTodo.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  PeekTodo.exe" | Out-File -Encoding ascii target/release/PeekTodo.exe.sha256
